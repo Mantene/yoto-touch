@@ -3,6 +3,15 @@ const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 const SERIAL_OPTIONS = { baudRate: 115200, bufferSize: 8192 };
+const CLIENT_ID_KEY = 'yoto-touch-client-id';
+
+// Authorization code + PKCE sign-in. Yoto refuses device-code (QR) pairing for
+// third-party apps, so the browser signs in and the board exchanges the code.
+const AUTH_URL = 'https://login.yotoplay.com/authorize';
+const AUTH_AUDIENCE = 'https://api.yotoplay.com';
+const AUTH_SCOPES = 'offline_access family:library:view family:devices:view family:devices:control user:content:view';
+const AUTH_CALLBACK = new URL('callback', location.href.split(/[?#]/)[0]).href;
+
 const DEFAULT_REPO = 'eperdeme/yoto-touch';
 
 let port = null;
@@ -26,12 +35,16 @@ function appendLog(msg) {
   box.scrollTop = box.scrollHeight;
 }
 
-function setCfgStatus(kind, msg) {
-  const el = byId('cfg-status');
+function setStatusBox(id, kind, msg) {
+  const el = byId(id);
   if (!el) return;
   el.hidden = false;
   el.className = `status-box ${kind}`;
   el.textContent = msg;
+}
+
+function setCfgStatus(kind, msg) {
+  setStatusBox('cfg-status', kind, msg);
 }
 
 function toBase64Utf8(str) {
@@ -71,6 +84,7 @@ function setControlsEnabled(enabled) {
   byId('save-btn').disabled = !enabled;
   byId('reboot-btn').disabled = !enabled;
   byId('clear-btn').disabled = !enabled;
+  byId('auth-btn').disabled = !enabled;
   byId('diag-load-btn').disabled = !enabled;
   byId('diag-export-btn').disabled = !enabled;
   if (!enabled) {
@@ -659,12 +673,97 @@ async function handleSave(e) {
     const passB64 = pass.length > 0 ? toBase64Utf8(pass) : '-';
     await sendCommand(`YOTO SET WIFI ${ssidB64} ${passB64}`);
     await sendCommand(`YOTO SET CLIENT ${clientId}`);
+    localStorage.setItem(CLIENT_ID_KEY, clientId);
     setCfgStatus('ok', 'Saved Wi-Fi & Client ID to NVS! Rebooting board...');
     await sendCommand('YOTO REBOOT', 2000).catch(() => {});
     setTimeout(() => { disconnectSerial(true); }, 300);
   } catch (err) {
     setCfgStatus('err', `Failed to save config: ${err.message}`);
     byId('save-btn').disabled = false;
+  }
+}
+
+function base64Url(bytes) {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function randomToken() {
+  return base64Url(crypto.getRandomValues(new Uint8Array(32)));
+}
+
+// Resolves with the authorization code that web/callback/ broadcasts for `state`.
+function waitForAuthCode(state, timeoutMs = 5 * 60 * 1000) {
+  return new Promise((resolve, reject) => {
+    const channel = new BroadcastChannel('yoto-touch-auth');
+    const finish = (fn, arg) => {
+      clearTimeout(timer);
+      // Let the ack leave before the channel closes.
+      setTimeout(() => channel.close(), 500);
+      fn(arg);
+    };
+    const timer = setTimeout(() => finish(reject, new Error('timed out waiting for the Yoto sign-in page')), timeoutMs);
+    channel.onmessage = ({ data }) => {
+      if (data?.type !== 'result' || data.state !== state) return;
+      channel.postMessage({ type: 'ack' });
+      if (data.code) finish(resolve, data.code);
+      else finish(reject, new Error(data.error || 'Yoto returned no code'));
+    };
+  });
+}
+
+async function handleSignIn() {
+  const btn = byId('auth-btn');
+  const say = (kind, msg) => setStatusBox('auth-status', kind, msg);
+  const clientId = byId('client-id').value.trim();
+  if (!clientId) {
+    say('err', 'Enter your Yoto Client ID in step 02 first.');
+    return;
+  }
+
+  // Open synchronously so the popup blocker sees the click.
+  const popup = window.open('about:blank', '_blank');
+  if (!popup) {
+    say('err', 'Your browser blocked the Yoto sign-in tab. Allow pop-ups for this page and try again.');
+    return;
+  }
+
+  btn.disabled = true;
+  try {
+    const kv = await pingBoard();
+    if (kv.wifi !== '1') throw new Error('the board is not on Wi-Fi yet. Wait a few seconds and try again');
+    await sendCommand(`YOTO SET CLIENT ${clientId}`);
+    localStorage.setItem(CLIENT_ID_KEY, clientId);
+
+    const verifier = randomToken();
+    const state = randomToken();
+    const digest = await crypto.subtle.digest('SHA-256', enc.encode(verifier));
+    const url = new URL(AUTH_URL);
+    url.search = new URLSearchParams({
+      response_type: 'code',
+      client_id: clientId,
+      audience: AUTH_AUDIENCE,
+      scope: AUTH_SCOPES,
+      redirect_uri: AUTH_CALLBACK,
+      code_challenge: base64Url(new Uint8Array(digest)),
+      code_challenge_method: 'S256',
+      state,
+    });
+    const codePromise = waitForAuthCode(state);
+    popup.location.href = url.href;
+    say('ok', 'Finish signing in on the Yoto tab. Keep this page open.');
+
+    const code = await codePromise;
+    say('ok', 'Yoto accepted the sign-in. The board is finishing up...');
+    await sendCommand(`YOTO AUTH ${code} ${verifier} ${AUTH_CALLBACK}`, 35000);
+    say('ok', 'Signed in! The panel is now loading your library.');
+  } catch (err) {
+    if (popup.location && !popup.closed) {
+      try { if (popup.location.href === 'about:blank') popup.close(); } catch (_) {}
+    }
+    const hint = err.message === 'unknown_cmd' ? 'this board needs newer firmware. Install it in step 01 first' : err.message;
+    say('err', `Sign-in failed: ${hint}`);
+  } finally {
+    btn.disabled = !writer;
   }
 }
 
@@ -844,6 +943,7 @@ async function handleDiagExportLibrary() {
 byId('connect-btn').addEventListener('click', connectBoard);
 byId('disconnect-btn').addEventListener('click', () => disconnectSerial(false));
 byId('cfg-form').addEventListener('submit', handleSave);
+byId('auth-btn').addEventListener('click', handleSignIn);
 byId('reboot-btn').addEventListener('click', handleReboot);
 byId('clear-btn').addEventListener('click', handleClearConfig);
 byId('diag-load-btn').addEventListener('click', handleDiagLoad);
@@ -892,6 +992,8 @@ if ('serial' in navigator) {
   });
 }
 
+byId('auth-callback').textContent = AUTH_CALLBACK;
+byId('client-id').value = localStorage.getItem(CLIENT_ID_KEY) || '';
 setControlsEnabled(false);
 checkWebSerialSupport();
 initFirmwareCatalogue();

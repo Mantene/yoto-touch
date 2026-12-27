@@ -74,6 +74,13 @@ static std::string s_statusText;
 static bool s_authActive = false;
 static std::string s_authCode;
 static std::string s_authUri;
+
+// Browser sign-in (authorization code + PKCE) handed over by the USB console.
+static std::atomic<bool> s_codeSignInPending{false};
+static std::string s_signInCode, s_signInVerifier, s_signInRedirect;
+static std::string s_signInError;
+static int s_signInSeq = 0;
+static int s_signInDoneSeq = 0;
 static std::atomic<bool> s_needsSetup{false};
 
 static bool s_manifestReady = false;
@@ -162,11 +169,50 @@ static void setAuthPrompt(bool active, const std::string &code = "", const std::
     xSemaphoreGive(s_mboxMtx);
 }
 
+// Exchange a browser sign-in handed over by the console, if one is waiting.
+// Returns true only when it signed the device in.
+static bool processCodeSignIn() {
+    if (!s_codeSignInPending.exchange(false)) return false;
+    xSemaphoreTake(s_mboxMtx, portMAX_DELAY);
+    std::string code = std::move(s_signInCode);
+    std::string verifier = std::move(s_signInVerifier);
+    std::string redirect = std::move(s_signInRedirect);
+    int seq = s_signInSeq;
+    xSemaphoreGive(s_mboxMtx);
+
+    postStatus("Signing in to Yoto...");
+    std::string err = yotoExchangeAuthCode(code, verifier, redirect);
+    if (!err.empty()) postStatus("Sign-in failed - try again");
+
+    xSemaphoreTake(s_mboxMtx, portMAX_DELAY);
+    s_signInError = err;
+    s_signInDoneSeq = seq;
+    xSemaphoreGive(s_mboxMtx);
+    return err.empty();
+}
+
+// Sleep that a browser sign-in can cut short. Returns true once signed in.
+static bool waitForCodeSignIn(uint32_t ms) {
+    for (uint32_t waited = 0; waited < ms; waited += 100) {
+        if (processCodeSignIn()) return true;
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+    return processCodeSignIn();
+}
+
 static bool runDeviceFlow() {
     DeviceCodeResult dc = yotoStartDeviceFlow();
+    if (dc.unsupported) {
+        // Yoto blocks device-code pairing for third-party Client IDs.
+        postStatus("Sign in to Yoto from the USB setup page");
+        while (board_wifi_connected()) {
+            if (waitForCodeSignIn(1000)) return true;
+        }
+        return false;
+    }
     if (!dc.ok) {
         postStatus("Pairing failed - retrying...");
-        return false;
+        return waitForCodeSignIn(5000);
     }
 
     std::string uri = !dc.verificationUriComplete.empty()
@@ -177,7 +223,10 @@ static bool runDeviceFlow() {
 
     int elapsed = 0;
     while (elapsed < dc.expiresIn) {
-        vTaskDelay(pdMS_TO_TICKS(dc.interval * 1000));
+        if (waitForCodeSignIn((uint32_t)dc.interval * 1000)) {
+            setAuthPrompt(false);
+            return true;
+        }
         elapsed += dc.interval;
         std::string r = yotoPollDeviceFlow(dc.deviceCode);
         if (r == "authorized") {
@@ -592,7 +641,7 @@ static void handleCommand(const NetRequest &req) {
         yotoClearTokens();
         if (board_wifi_connected()) {
             while (!yotoAuthReady()) {
-                if (!runDeviceFlow()) vTaskDelay(pdMS_TO_TICKS(5000));
+                if (!runDeviceFlow()) vTaskDelay(pdMS_TO_TICKS(1000));
             }
             syncDevicesAndState();
             syncLibraryNow();
@@ -788,7 +837,7 @@ static void netTask(void *) {
         }
         while (!yotoAuthReady() && board_wifi_connected()) {
             postStatus("Pairing required...");
-            if (!runDeviceFlow()) vTaskDelay(pdMS_TO_TICKS(5000));
+            if (!runDeviceFlow()) vTaskDelay(pdMS_TO_TICKS(1000));
         }
         if (yotoAuthReady() && board_wifi_connected()) {
             syncDevicesAndState();
@@ -805,6 +854,13 @@ static void netTask(void *) {
     for (;;) {
         if ((!syncedOnBoot || yotoAuthRevoked()) && board_wifi_connected()) {
             performInitialOnlineSync();
+            continue;
+        }
+
+        // Re-sign-in from the setup page while already signed in.
+        if (processCodeSignIn()) {
+            syncDevicesAndState();
+            syncLibraryNow();
             continue;
         }
 
@@ -983,6 +1039,30 @@ bool net_fetch_raw_library(std::string &outJson, uint32_t timeoutMs) {
     int seq = s_dumpSeq.fetch_add(1) + 1;
     sendReq(NET_DUMP_LIBRARY, seq);
     return waitForDump(seq, outJson, timeoutMs);
+}
+
+std::string net_sign_in_with_code(const std::string &code, const std::string &verifier,
+                                  const std::string &redirectUri, uint32_t timeoutMs) {
+    if (!s_mboxMtx) return "not_ready";
+    if (!board_wifi_connected()) return "offline";
+
+    xSemaphoreTake(s_mboxMtx, portMAX_DELAY);
+    s_signInCode = code;
+    s_signInVerifier = verifier;
+    s_signInRedirect = redirectUri;
+    int seq = ++s_signInSeq;
+    xSemaphoreGive(s_mboxMtx);
+    s_codeSignInPending.store(true);
+
+    for (uint32_t waited = 0; waited < timeoutMs; waited += 50) {
+        vTaskDelay(pdMS_TO_TICKS(50));
+        xSemaphoreTake(s_mboxMtx, portMAX_DELAY);
+        bool done = (s_signInDoneSeq == seq);
+        std::string err = done ? s_signInError : std::string();
+        xSemaphoreGive(s_mboxMtx);
+        if (done) return err;
+    }
+    return "timeout";
 }
 
 bool net_needs_setup() {

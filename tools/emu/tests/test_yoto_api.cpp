@@ -83,6 +83,55 @@ static bool test_device_code_flow_and_nvs_persistence() {
     return true;
 }
 
+static bool test_auth_code_sign_in() {
+    std::string sd = makeTempSd("api_pkce");
+    resetEnv(sd);
+    TEST_ASSERT(device_config_set_client_id("tpc_test"));
+
+    // Yoto refuses device codes for third-party apps.
+    host_http_set_handler([](const HttpCall &) -> HttpResponse {
+        return {403, "{\"error\":\"unauthorized_client\",\"error_description\":"
+                     "\"Feature not available for third-party clients.\"}"};
+    });
+    DeviceCodeResult dc = yotoStartDeviceFlow();
+    TEST_ASSERT(!dc.ok);
+    TEST_ASSERT(dc.unsupported);
+
+    // A server error is retryable, not "unsupported".
+    host_http_set_handler([](const HttpCall &) -> HttpResponse { return {500, ""}; });
+    dc = yotoStartDeviceFlow();
+    TEST_ASSERT(!dc.ok);
+    TEST_ASSERT(!dc.unsupported);
+
+    const std::string redirect = "http://127.0.0.1:8787/callback";
+    host_http_set_handler([](const HttpCall &) -> HttpResponse { return {-1, ""}; });
+    TEST_ASSERT_STR_EQ(yotoExchangeAuthCode("c", "v", redirect), "network_error");
+    host_http_set_handler([](const HttpCall &) -> HttpResponse {
+        return {403, "{\"error\":\"invalid_grant\"}"};
+    });
+    TEST_ASSERT_STR_EQ(yotoExchangeAuthCode("c", "v", redirect), "invalid_grant");
+    host_http_set_handler([](const HttpCall &) -> HttpResponse {
+        return {200, "{\"access_token\":\"acc\",\"expires_in\":3600}"};
+    });
+    TEST_ASSERT_STR_EQ(yotoExchangeAuthCode("c", "v", redirect), "no_refresh_token");
+    TEST_ASSERT(!yotoAuthReady());
+
+    std::string sentUrl, sentBody;
+    host_http_set_handler([&](const HttpCall &c) -> HttpResponse {
+        sentUrl = c.url;
+        sentBody = c.body;
+        return {200, "{\"access_token\":\"acc-pkce\",\"refresh_token\":\"ref-pkce\",\"expires_in\":3600}"};
+    });
+    TEST_ASSERT_STR_EQ(yotoExchangeAuthCode("co/de", "ver-1", redirect), "");
+    TEST_ASSERT_STR_EQ(sentUrl, "https://login.yotoplay.com/oauth/token");
+    TEST_ASSERT_STR_EQ(sentBody, "grant_type=authorization_code&client_id=tpc_test&code=co%2Fde"
+                                 "&code_verifier=ver-1&redirect_uri=http%3A%2F%2F127.0.0.1%3A8787%2Fcallback");
+    yotoApiInit();
+    TEST_ASSERT(yotoAuthReady());
+    TEST_ASSERT_STR_EQ(yotoGetAccessToken(), "acc-pkce");
+    return true;
+}
+
 static bool test_refresh_token_rotation_and_transient_safety() {
     std::string sd = makeTempSd("api2");
     resetEnv(sd);
@@ -375,6 +424,7 @@ static bool test_summary_sidecar_enriches_from_content_endpoint() {
 
 int main() {
     RUN_TEST(test_device_code_flow_and_nvs_persistence);
+    RUN_TEST(test_auth_code_sign_in);
     RUN_TEST(test_refresh_token_rotation_and_transient_safety);
     RUN_TEST(test_optional_device_state_403_never_rotates_token);
     RUN_TEST(test_library_parse_series_podcast_and_fallback);

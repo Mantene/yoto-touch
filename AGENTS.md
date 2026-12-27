@@ -83,6 +83,10 @@ make screens
   obvious from reading the code alone. Fetch the relevant endpoint docs to
   confirm request/response shape, required scopes, and error codes.
 - Auth: `login.yotoplay.com`. API: `api.yotoplay.com`.
+- Third-party Client IDs (`tpc_...`) cannot use device-code pairing: Yoto answers 403
+  `unauthorized_client`. They sign in with authorization code + PKCE: `web/installer.js`
+  runs `/authorize`, then sends `YOTO AUTH <code> <verifier> <redirect_uri>` over USB
+  and the board calls `/oauth/token`.
 - Yoto dev portal is the source of truth for OAuth scopes. Only these portal
   scopes are defined: `family:library:view`, `family:library:manage`,
   `user:content:view`, `user:icons:manage`, `user:content:manage`,

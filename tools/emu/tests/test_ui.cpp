@@ -429,6 +429,36 @@ static bool test_auth_qr_and_wake_touch_swallow() {
     return true;
 }
 
+static bool test_browser_sign_in_when_device_code_refused() {
+    host_http_set_handler([](const HttpCall &c) -> HttpResponse {
+        if (c.url.find("/oauth/device/code") != std::string::npos) {
+            return {403, "{\"error\":\"unauthorized_client\"}"};
+        }
+        if (c.url.find("/oauth/token") != std::string::npos) {
+            if (c.body.find("code=good") == std::string::npos) return {403, "{\"error\":\"invalid_grant\"}"};
+            return {200, "{\"access_token\":\"acc-b\",\"refresh_token\":\"ref-b\",\"expires_in\":3600}"};
+        }
+        return {404, ""};
+    });
+    net_sign_out();
+    for (int i = 0; i < 40 && yotoAuthReady(); i++) pumpWithNet(40);
+    TEST_ASSERT(!yotoAuthReady());
+
+    const std::string redirect = "http://127.0.0.1:8787/callback";
+    TEST_ASSERT_STR_EQ(net_sign_in_with_code("bad", "v", redirect, 5000), "invalid_grant");
+    TEST_ASSERT(!yotoAuthReady());
+    // A failed attempt must leave the board ready for another one.
+    TEST_ASSERT_STR_EQ(net_sign_in_with_code("good", "v", redirect, 5000), "");
+    TEST_ASSERT(yotoAuthReady());
+
+    // Signing in again while already signed in also works.
+    TEST_ASSERT_STR_EQ(net_sign_in_with_code("good", "v", redirect, 5000), "");
+
+    fixtures::installDefaultHttpMocks();
+    pumpWithNet(300);
+    return true;
+}
+
 static bool test_ota_update_modal() {
     host_ota_reset();
     host_reset_restart_count();
@@ -655,6 +685,7 @@ int main() {
     RUN_TEST(test_player_browse_and_dev_modals);
     RUN_TEST(test_series_authors_home_cover_loading);
     RUN_TEST(test_auth_qr_and_wake_touch_swallow);
+    RUN_TEST(test_browser_sign_in_when_device_code_refused);
     RUN_TEST(test_ota_update_modal);
 
     printf("test_ui: %d passed, %d failed\n",

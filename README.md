@@ -23,7 +23,9 @@ play/pause/resume/stop/volume commands straight to any family Yoto Player.
 
 Uses the official Yoto API documented at <https://yoto.dev/api/>:
 
-- Device-flow auth: `POST https://login.yotoplay.com/oauth/device/code` + `/oauth/token`
+- Sign-in: authorization code + PKCE from the USB setup page (`/authorize` in the
+  browser, `/oauth/token` on the board). Device-code QR pairing
+  (`/oauth/device/code`) is tried first, but Yoto refuses it for third-party apps
 - Library: `GET /card/family/library` for purchased/shared cards, fallback
   `GET /content/mine` for MYO cards, best-effort `GET /content/{cardId}` for
   MYO detail enrichment
@@ -36,7 +38,7 @@ Uses the official Yoto API documented at <https://yoto.dev/api/>:
 You can flash the firmware and configure Wi-Fi + your Yoto Developer Client ID straight from desktop **Chrome** or **Edge** over Web Serial:
 
 - **GitHub Pages:** `https://eperdeme.github.io/yoto-touch/` (auto-deployed from `main` by [`.github/workflows/pages.yml`](.github/workflows/pages.yml))
-- **Local preview:** run `make web` (builds the ESP32-P4 binaries via Docker, renders the UI screenshots into `web/screens/`, and validates NVS safety) then `make serve-web` and open `http://localhost:8000`.
+- **Local preview:** run `make web` (builds the ESP32-P4 binaries via Docker, renders the UI screenshots into `web/screens/`, and validates NVS safety) then `make serve-web` and open `http://127.0.0.1:8787`.
 - Flashing uses the 4 explicit partition offsets (`0x2000`, `0x8000`, `0xf000`, `0x20000`), leaving NVS (`0x9000–0xEFFF`) untouched on updates so saved Wi-Fi credentials, Client ID, and OAuth tokens persist.
 
 ## Hardware
@@ -61,8 +63,8 @@ You can flash the firmware and configure Wi-Fi + your Yoto Developer Client ID s
   individual books in a series
 - **Multi-player & volume control** — switch between family Yoto players, slider + step
   volume control, inline pause/resume in the Now Playing pill
-- **On-device OAuth QR pairing** — scan QR code with phone to sign in; persistent
-  rotating refresh tokens in NVS
+- **Yoto sign-in** — browser sign-in from the USB setup page, or an on-screen QR
+  code where Yoto allows it; persistent rotating refresh tokens in NVS
 - **32 MB PSRAM LRU + SD cache** — up to 240 resident covers in PSRAM plus persistent
   `/sdcard/yoto/covers160/`, `/sdcard/yoto/covers320/`, `details/`, and `manifest.bin`
   for instant offline browsing on boot
@@ -90,7 +92,8 @@ You can flash the firmware and configure Wi-Fi + your Yoto Developer Client ID s
 - [ESP-IDF v5.5+](https://docs.espressif.com/projects/esp-idf/) with `esp32p4` support
   (or Docker with `espressif/idf:release-v5.5`)
 - An Elecrow CrowPanel Advanced 9" HMI V1.2 (ESP32-P4)
-- A Yoto API client ID from <https://dashboard.yoto.dev/> ("Public Client")
+- A Yoto API client ID from <https://dashboard.yoto.dev/> ("Public Client") with the
+  callback URL shown on the setup page, e.g. `http://127.0.0.1:8787/callback`
 - A microSD card (FAT32)
 
 ### Build & flash

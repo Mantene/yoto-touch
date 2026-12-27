@@ -6,7 +6,7 @@
 #   make emu          # build headless emulator binary
 #   make screens      # render 1024x600 PNG screenshots to tools/emu/build/screens/
 #   make web          # build firmware + screens + web/ flasher bundle
-#   make serve-web    # serve web/ locally at http://localhost:8000 for Web Serial
+#   make serve-web    # serve web/ locally at http://127.0.0.1:8787 for Web Serial
 #   make flash        # build + upload
 #   make monitor      # serial monitor
 #   make fm           # build + upload + monitor (the common workflow)
@@ -42,8 +42,8 @@ web:
 	bash tools/build_web.sh
 
 serve-web:
-	@echo "Open http://localhost:8000 in desktop Chrome or Edge"
-	python3 -m http.server 8000 -d web
+	@echo "Open http://127.0.0.1:8787 in desktop Chrome or Edge"
+	python3 -m http.server 8787 --bind 127.0.0.1 -d web
 
 flash:
 	cd $(DIR) && $(IDF_EXPORT) && idf.py -p $(PORT) flash

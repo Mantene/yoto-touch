@@ -234,6 +234,20 @@ static std::string handleDiagnosticsLine(const std::string &rawLine) {
         return "__STREAMED__";
     }
 
+    // YOTO AUTH <code> <pkce_verifier> <redirect_uri> (all URL-safe, no spaces)
+    if (args.rfind("AUTH ", 0) == 0) {
+        size_t a = args.find(' ', 5);
+        size_t b = (a == std::string::npos) ? a : args.find(' ', a + 1);
+        if (b == std::string::npos || a == 5 || b == a + 1 || b + 1 >= args.size() ||
+            args.find(' ', b + 1) != std::string::npos) {
+            return "YOTO ERR usage";
+        }
+        std::string err = net_sign_in_with_code(args.substr(5, a - 5),
+                                                args.substr(a + 1, b - a - 1),
+                                                args.substr(b + 1));
+        return err.empty() ? "YOTO OK AUTH" : "YOTO ERR " + sanitizeToken(err);
+    }
+
     if (args == "DUMP LIBRARY") {
         if (!board_wifi_connected()) return "YOTO ERR offline";
         std::string json;
@@ -282,10 +296,13 @@ static std::string handleDiagnosticsLine(const std::string &rawLine) {
     return "";
 }
 
+// Long enough for YOTO AUTH (OAuth code + PKCE verifier + redirect URI).
+static constexpr size_t kMaxConsoleLine = 1024;
+
 static void consoleTask(void *) {
     installConsoleRxDriver();
     std::string line;
-    line.reserve(256);
+    line.reserve(kMaxConsoleLine);
 
     for (;;) {
         int ch = fgetc(stdin);
@@ -318,7 +335,7 @@ static void consoleTask(void *) {
                     esp_restart();
                 }
             }
-        } else if (line.size() < 250) {
+        } else if (line.size() < kMaxConsoleLine) {
             line += (char)ch;
         }
     }

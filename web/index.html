@@ -182,12 +182,17 @@
         <span class="step-num">03</span>
         <div>
           <p class="eyebrow">Yoto Account Pairing</p>
-          <h2>Scan QR code on the 9" screen</h2>
+          <h2>Sign in to Yoto</h2>
         </div>
       </div>
       <p class="muted">
-        Once saved, the CrowPanel reboots, connects to Wi-Fi, and displays a <strong>Sign in to Yoto</strong> QR code. Scan it with your phone to authorize your family library — cached covers and card details stay saved on microSD.
+        Once saved, the CrowPanel reboots and joins Wi-Fi. Click <strong>Connect Board</strong> above again, then sign in here. Your application on <a href="https://dashboard.yoto.dev/" target="_blank" rel="noreferrer">dashboard.yoto.dev</a> must be a <strong>Public</strong> client with this exact callback URL: <code id="auth-callback"></code>
       </p>
+      <div class="connect-row">
+        <button class="btn btn-success" id="auth-btn" type="button" disabled>Sign in to Yoto</button>
+        <span class="hint">If the panel shows a QR code instead, you can scan that with your phone.</span>
+      </div>
+      <div class="status-box" id="auth-status" role="status" hidden></div>
     </section>
 
     <section class="card" id="releases-section">
