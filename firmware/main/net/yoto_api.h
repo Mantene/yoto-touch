@@ -23,11 +23,19 @@ struct DeviceCodeResult {
     int interval = 5;     // poll interval in seconds
     int expiresIn = 300;  // seconds until code expires
     bool ok = false;
+    // Yoto answered but refuses device-code sign-in for this Client ID (third-party
+    // apps get "unauthorized_client"). Retrying cannot help; use yotoExchangeAuthCode.
+    bool unsupported = false;
 };
 DeviceCodeResult yotoStartDeviceFlow();
 
 // Poll for token completion. Returns "authorized", "pending", "expired" or "error".
 std::string yotoPollDeviceFlow(const std::string &deviceCode);
+
+// Complete an authorization-code + PKCE sign-in started in a browser by the web
+// setup page. Returns "" on success, otherwise a short snake_case error.
+std::string yotoExchangeAuthCode(const std::string &code, const std::string &verifier,
+                                 const std::string &redirectUri);
 
 // Refresh access token if expired. Returns true on success.
 bool yotoEnsureToken();

@@ -254,6 +254,67 @@ void yotoClearTokens() {
     unlockAuth();
 }
 
+// Store a successful /oauth/token response. Requires both tokens unless a refresh
+// token is already held.
+static bool storeTokenResponse(const PsramString &body) {
+    JsonDocument doc(&s_jsonAllocator);
+    if (deserializeJson(doc, body.c_str(), body.size()) != DeserializationError::Ok) return false;
+    std::string access = jsonString(doc["access_token"]);
+    std::string refresh = jsonString(doc["refresh_token"]);
+    if (access.empty()) return false;
+
+    lockAuth();
+    if (refresh.empty() && s_refreshToken.empty()) {
+        unlockAuth();
+        ESP_LOGW(TAG, "token response has no refresh_token (offline_access not granted?)");
+        return false;
+    }
+    s_accessToken = access;
+    if (!refresh.empty()) s_refreshToken = refresh;
+    int expiresIn = doc["expires_in"] | 3600;
+    s_tokenExpiresAt = clockValid() ? (uint32_t)(nowEpoch() + expiresIn - 60) : 0;
+    s_authRevoked = false;
+    saveTokens();
+    unlockAuth();
+    ESP_LOGI(TAG, "authorized! tokens saved.");
+    return true;
+}
+
+// OAuth "error" code from a failed response; also logs Yoto's description.
+static std::string logOAuthError(const char *what, const HttpResponse &resp) {
+    std::string err, desc;
+    JsonDocument doc(&s_jsonAllocator);
+    if (deserializeJson(doc, resp.body.c_str(), resp.body.size()) == DeserializationError::Ok) {
+        err = jsonString(doc["error"]);
+        desc = jsonString(doc["error_description"]);
+    }
+    ESP_LOGW(TAG, "%s failed: %d %s: %s", what, resp.status,
+             err.empty() ? "(no error code)" : err.c_str(), desc.c_str());
+    return err;
+}
+
+// ---------- Authorization Code + PKCE (browser sign-in via USB setup page) ----------
+
+std::string yotoExchangeAuthCode(const std::string &code, const std::string &verifier,
+                                 const std::string &redirectUri) {
+    std::string clientId = device_config_client_id();
+    if (clientId.empty()) return "no_client_id";
+
+    std::string body = "grant_type=authorization_code"
+                       "&client_id=" + urlEncode(clientId) +
+                       "&code=" + urlEncode(code) +
+                       "&code_verifier=" + urlEncode(verifier) +
+                       "&redirect_uri=" + urlEncode(redirectUri);
+    HttpResponse resp = httpPost(std::string(AUTH_BASE) + "/oauth/token",
+                                 body, "application/x-www-form-urlencoded");
+    if (resp.status < 0) return "network_error";
+    if (resp.status != 200) {
+        std::string err = logOAuthError("code exchange", resp);
+        return err.empty() ? "http_" + std::to_string(resp.status) : err;
+    }
+    return storeTokenResponse(resp.body) ? "" : "no_refresh_token";
+}
+
 // ---------- Device Code Flow ----------
 
 DeviceCodeResult yotoStartDeviceFlow() {
@@ -270,7 +331,8 @@ DeviceCodeResult yotoStartDeviceFlow() {
     HttpResponse resp = httpPost(std::string(AUTH_BASE) + "/oauth/device/code",
                                  body, "application/x-www-form-urlencoded");
     if (resp.status != 200) {
-        ESP_LOGW(TAG, "device code request failed: %d", resp.status);
+        std::string err = logOAuthError("device code request", resp);
+        res.unsupported = (err == "unauthorized_client");
         return res;
     }
 
@@ -302,20 +364,7 @@ std::string yotoPollDeviceFlow(const std::string &deviceCode) {
                                  body, "application/x-www-form-urlencoded");
 
     if (resp.status == 200) {
-        JsonDocument doc(&s_jsonAllocator);
-        if (deserializeJson(doc, resp.body.c_str(), resp.body.size()) != DeserializationError::Ok) {
-            return "error";
-        }
-        lockAuth();
-        s_accessToken = jsonString(doc["access_token"]);
-        std::string newRefresh = jsonString(doc["refresh_token"]);
-        if (!newRefresh.empty()) s_refreshToken = newRefresh;
-        int expiresIn = doc["expires_in"] | 3600;
-        s_tokenExpiresAt = clockValid() ? (uint32_t)(nowEpoch() + expiresIn - 60) : 0;
-        s_authRevoked = false;
-        saveTokens();
-        unlockAuth();
-        ESP_LOGI(TAG, "authorized! tokens saved.");
+        if (!storeTokenResponse(resp.body)) return "error";
         return "authorized";
     }
 

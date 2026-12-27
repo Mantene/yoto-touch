@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Yoto sign-in · yoto-touch</title>
+  <link rel="stylesheet" href="../style.css">
+</head>
+<body>
+  <main class="shell">
+    <section class="card">
+      <h2 id="title">Finishing sign-in…</h2>
+      <p class="muted" id="detail">Passing the sign-in back to the setup page.</p>
+    </section>
+  </main>
+  <script>
+    // OAuth redirect target. Hands the one-time code to the setup page, which is
+    // open in another tab on the same origin, then drops it from the address bar.
+    const q = new URLSearchParams(location.search);
+    history.replaceState(null, '', location.pathname);
+    const title = document.getElementById('title');
+    const detail = document.getElementById('detail');
+    const channel = new BroadcastChannel('yoto-touch-auth');
+    const timer = setTimeout(() => {
+      title.textContent = 'Setup page not found';
+      detail.textContent = 'Keep the setup page open in this browser, then click “Sign in to Yoto” there again.';
+    }, 4000);
+    channel.onmessage = (evt) => {
+      if (evt.data?.type !== 'ack') return;
+      clearTimeout(timer);
+      title.textContent = q.get('error') ? 'Yoto did not complete the sign-in' : 'Yoto sign-in received';
+      detail.textContent = 'Go back to the setup page to finish. You can close this tab.';
+    };
+    channel.postMessage({
+      type: 'result',
+      state: q.get('state') || '',
+      code: q.get('code') || '',
+      error: q.get('error_description') || q.get('error') || '',
+    });
+  </script>
+</body>
+</html>

@@ -38,6 +38,11 @@ bool net_fetch_raw_content(const std::string &cardId, std::string &outJson,
 // Blocking helper: raw GET /card/family/library JSON (full library export).
 bool net_fetch_raw_library(std::string &outJson, uint32_t timeoutMs = 45000);
 
+// Blocking helper: hands a browser sign-in (authorization code + PKCE) to netTask.
+// Returns "" once signed in, otherwise a short snake_case error.
+std::string net_sign_in_with_code(const std::string &code, const std::string &verifier,
+                                  const std::string &redirectUri, uint32_t timeoutMs = 30000);
+
 // Non-blocking mailbox pollers (called from LVGL UI thread on Core 1)
 bool net_needs_setup();
 bool net_pop_status(std::string &outStatus);
